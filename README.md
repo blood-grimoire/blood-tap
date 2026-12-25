@@ -2,12 +2,27 @@
 
 # Blood Tap
 
-**Status:** PROPOSED — named and mapped
-**Capabilities:** to be declared when designed
+**Status:** ✅ CAST — built and verified 2026-12-25
+**Capabilities:** `std.sys.Stdio` only — feed it a form, it hands back another, and it can do nothing else.
 
-Conversion: wake a spent resource and convert it into a universal one — format, token, and cache conversion utilities.
+Conversion: wake a spent resource and convert it into a universal one. A Stdio-only tap between the forms agents constantly fumble — first line names the conversion, the rest of stdin is the payload, one converted value comes back.
 
-This repo is a chapter laid in the book — the spell is named, mapped, and waiting here for its casting. The full book lives in [blood-grimoire/grimoire](https://github.com/blood-grimoire/grimoire/blob/main/GRIMOIRE.md).
+| Conversion | Example |
+|---|---|
+| `hex-encode` / `hex-decode` | `hello` <-> `68656c6c6f` |
+| `b64-encode` / `b64-decode` | `foobar` <-> `Zm9vYmFy` (RFC 4648) |
+| `dec-to-hex` / `hex-to-dec` | `255` <-> `ff` |
+| `bytes-human` | `1536` -> `1.5 KiB` |
+| `human-bytes` | `1.5 KiB` -> `1536` |
+| `secs-duration` | `3661` -> `1h 1m 1s` |
+| `duration-secs` | `1h 1m 1s` -> `3661` |
+
+Unknown conversions are refused by name, exit 2.
+
+## Receipts (2026-12-25)
+
+- `blood check` ok · `blood lint` 0 findings · `blood test` **4/4** (including the full RFC 4648 base64 vector set)
+- Cross-check: **200 random strings** — base64 and hex agree with Python's stdlib in both directions; bases, sizes, and durations verified at the CLI
 
 ## The law
 
