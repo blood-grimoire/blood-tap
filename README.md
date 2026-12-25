@@ -1,3 +1,5 @@
+<p align="center"><img src="assets/logo.png" alt="Blood Tap" width="280"></p>
+
 # Blood Tap
 
 **Status:** PROPOSED — named and mapped
