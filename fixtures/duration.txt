@@ -1,0 +1,2 @@
+tap secs-duration
+3661
