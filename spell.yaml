@@ -1,5 +1,5 @@
 name: blood-tap
-version: 0.1.0
+version: 0.2.0
 status: cast
 purpose: Convert between the forms agents constantly fumble — hex, base64, decimal/hex, human bytes, durations — one conversion per call.
 capabilities:
@@ -14,14 +14,14 @@ deterministic: true
 inputs:
   stdin: "the first line is 'tap <conversion>'; the rest of stdin is the payload"
 outputs:
-  stdout: the one converted value, or TAP unknown conversion=<name>, or TAP bad request
-  exit_code: 0 on conversion, 2 on an unknown conversion or a malformed request
+  stdout: the one converted value, or TAP refused <conversion>: <reason>, or TAP unknown conversion=<name>, or TAP bad request
+  exit_code: 0 on conversion, 2 on a refusal, an unknown conversion, or a malformed request
 limits:
   input_bytes: 1048576
   execution_ms: 1000
 verification:
-  unit_tests: { required: true, result: "pass, 4 of 4 (including the full RFC 4648 base64 vector set)" }
-  negative_tests: { required: true, result: "pass, an unknown conversion is refused by name with exit 2; a request without the tap prefix returns TAP bad request with exit 2" }
-  property_tests: { required: true, result: "pass, 200 random strings round-tripped through base64 and hex against Python's stdlib at the cast" }
-  independent_implementation: { required: true, result: "pass, Python's stdlib agreed on base64 and hex in both directions at the cast; bases, sizes, and durations verified at the CLI" }
+  unit_tests: { required: true, result: "pass, 7 of 7 (candidate 0.2.0, 2026-12-30; the full RFC 4648 base64 vector set plus the strict-refusal contract tests)" }
+  negative_tests: { required: true, result: "pass, 41 refusal fixtures refuse with TAP refused <conversion>: <reason> and exit 2 on CLI, WASM and MCP surfaces; an unknown conversion is refused by name with exit 2; a request without the tap prefix returns TAP bad request with exit 2; the same fixtures against the 0.1.0 build fail 45 of 90 (negative control)" }
+  property_tests: { required: true, result: "pass, 5,030 randomized cases (text round-trips, boundary-biased u64s, garbage inputs, constructed-valid sizes and durations) agree with the independent Python oracle, 0 mismatches" }
+  independent_implementation: { required: true, result: "pass, an independent Python implementation of the documented grammar agreed on all 90 battery fixtures on each of the CLI, WASM and MCP surfaces (candidate receipts: evidence/CANDIDATE-BGW-01-RECEIPTS.md)" }
   independent_review: { required: true, result: pending }

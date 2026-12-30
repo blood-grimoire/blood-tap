@@ -17,15 +17,58 @@ namespace blood_tap
 //   secs-duration               3661 -> "1h 1m 1s"
 //   duration-secs               "1h 1m 1s" -> 3661
 // Unknown conversion: prints "TAP unknown conversion=<name>", exit 2.
+//
+// Strict conversion contract (BGW-01): every conversion parses the complete
+// payload against its grammar before producing a value. A payload the
+// grammar refuses prints "TAP refused <conversion>: <reason>" and the CLI
+// exits 2 — a refusal is a distinct, typed result, never a substituted zero
+// or an empty success. Genuine zero remains a valid result ("0", "0 B",
+// "0s") and is distinguishable from every refusal. Refusal reasons:
+//   empty-input       the grammar requires at least one character
+//   invalid-digit     a character outside the conversion's digit set
+//   invalid-character a character outside the base64 alphabet
+//   odd-length        hex-decode input with an odd number of digits
+//   bad-padding       base64 padding misplaced, excessive, or impossible
+//   invalid-utf8      decoded bytes that are not valid UTF-8 text
+//   unknown-unit      a byte or duration unit the grammar does not name
+//   malformed         the payload's structure breaks the grammar
+//   overflow          the value, or an intermediate, exceeds u64
 
 pub const HEXD: str = "0123456789abcdef"
 pub const B64A: str = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/"
 
-priv fn hex_val(b: u8) -> u64 {
-    if b >= 48 && b <= 57 { (b - 48).to_u64() }
-    else if b >= 97 && b <= 102 { (b - 87).to_u64() }
-    else if b >= 65 && b <= 70 { (b - 55).to_u64() }
-    else { 0 }
+priv fn hex_digit(b: u8) -> Option<u64> {
+    if b >= 48 && b <= 57 { .Some((b - 48).to_u64()) }
+    else if b >= 97 && b <= 102 { .Some((b - 87).to_u64()) }
+    else if b >= 65 && b <= 70 { .Some((b - 55).to_u64()) }
+    else { .None }
+}
+
+// The strict decimal grammar: one or more ASCII digits, value within u64.
+// No sign, no whitespace, no other characters; leading zeros are digits.
+pub fn parse_dec(s: str) -> Result<u64, str> {
+    if s.len() == 0 { return .Err("empty-input") }
+    let v: u64 = 0
+    let i: u64 = 0
+    while i < s.len() {
+        let b = s.byte(i)
+        if b < 48 || b > 57 { return .Err("invalid-digit") }
+        let d = (b - 48).to_u64()
+        if v > (std.u64.MAX - d) / 10 { return .Err("overflow") }
+        v = v * 10 + d
+        i = i + 1
+    }
+    .Ok(v)
+}
+
+// Decoded bytes must be text: a byte string that is not valid UTF-8 is a
+// refusal, never an empty success.
+priv fn bytes_text(b: std.bytes.Bytes) -> Result<str, str> {
+    try {
+        .Ok(b.to_str()?)
+    } catch {
+        std.Malformed { .. } => .Err("invalid-utf8")
+    }
 }
 
 pub fn hex_encode(s: str) -> str {
@@ -40,15 +83,17 @@ pub fn hex_encode(s: str) -> str {
     out
 }
 
-pub fn hex_decode(s: str) -> str {
+pub fn hex_decode(s: str) -> Result<str, str> {
+    if s.len() % 2 == 1 { return .Err("odd-length") }
     let bytes = std.bytes.Bytes.new()
     let i: u64 = 0
-    while i + 1 < s.len() {
-        let v = hex_val(s.byte(i)) * 16 + hex_val(s.byte(i + 1))
-        bytes.push_byte(v.to_u8())
+    while i < s.len() {
+        let .Some(hi) = hex_digit(s.byte(i)) else { return .Err("invalid-digit") }
+        let .Some(lo) = hex_digit(s.byte(i + 1)) else { return .Err("invalid-digit") }
+        bytes.push_byte((hi * 16 + lo).to_u8())
         i = i + 2
     }
-    bytes.to_str() ?? ""
+    bytes_text(bytes)
 }
 
 pub fn b64_encode(s: str) -> str {
@@ -67,24 +112,39 @@ pub fn b64_encode(s: str) -> str {
     out
 }
 
-pub fn b64_decode(s: str) -> str {
+pub fn b64_decode(s: str) -> Result<str, str> {
+    // Grammar: alphabet characters, then an optional "=" suffix of one or
+    // two that completes a 4-character group. Without a suffix the length
+    // mod 4 must be 0, 2 or 3 — a lone trailing character cannot complete
+    // a byte. Pad bits are not checked. Decoded bytes must be UTF-8 text.
+    let n = s.len()
+    let pad: u64 = 0
+    while pad < n && s.byte(n - 1 - pad) == 61 { pad = pad + 1 }
+    if pad > 2 { return .Err("bad-padding") }
+    if pad > 0 && n % 4 != 0 { return .Err("bad-padding") }
+    if pad == 0 && n % 4 == 1 { return .Err("bad-padding") }
+    let data = n - pad
     let bytes = std.bytes.Bytes.new()
     let acc: u64 = 0
     let nbits: u64 = 0
     let i: u64 = 0
-    while i < s.len() {
+    while i < data {
         let ch = s[i..i + 1]
-        if ch == "=" { break }
-        let v = B64A.find(ch) ?? 0
+        if ch == "=" { return .Err("bad-padding") }
+        // find fails NotFound off the alphabet; 64 is outside every valid
+        // index (0..63), so it names "not found" without colliding.
+        let v = B64A.find(ch) ?? 64
+        if v > 63 { return .Err("invalid-character") }
         acc = (acc << 6) | v
         nbits = nbits + 6
         if nbits >= 8 {
             nbits = nbits - 8
             bytes.push_byte(((acc >> nbits) & 255).to_u8())
+            acc = if nbits == 0 { 0 } else { acc & ((1 << nbits) - 1) }
         }
         i = i + 1
     }
-    bytes.to_str() ?? ""
+    bytes_text(bytes)
 }
 
 pub fn dec_to_hex(n: u64) -> str {
@@ -101,15 +161,20 @@ pub fn dec_to_hex(n: u64) -> str {
     out
 }
 
-pub fn hex_to_dec(s: str) -> u64 {
+pub fn hex_to_dec(s: str) -> Result<u64, str> {
+    // Grammar: an optional lowercase "0x" prefix, then one or more hex
+    // digits (either case), value within u64.
+    let t = if s.starts_with("0x") { s[2..s.len()] } else { s[0..s.len()] }
+    if t.len() == 0 { return .Err("empty-input") }
     let v: u64 = 0
     let i: u64 = 0
-    let t = if s.starts_with("0x") { s[2..s.len()] } else { s[0..s.len()] }
     while i < t.len() {
-        v = v * 16 + hex_val(t.byte(i))
+        let .Some(d) = hex_digit(t.byte(i)) else { return .Err("invalid-digit") }
+        if v > (std.u64.MAX - d) / 16 { return .Err("overflow") }
+        v = v * 16 + d
         i = i + 1
     }
-    v
+    .Ok(v)
 }
 
 priv fn unit_size(unit: str) -> u64 {
@@ -127,30 +192,46 @@ pub fn bytes_human(n: u64) -> str {
     while u + 1 < units.len() && n >= unit_size(units[u + 1]) { u = u + 1 }
     let size = unit_size(units[u])
     if size == 1 { return "${n} B" }
-    // hundredths, trimmed
-    let scaled = (n * 100) / size
+    // Hundredths of the chosen unit, floored. Computed as
+    // (n / size) * 100 + ((n % size) * 100) / size so no intermediate
+    // exceeds u64; the remainder carries a leading zero when it is a
+    // single digit ("1.04 KiB", not "1.4 KiB").
+    let scaled = (n / size) * 100 + ((n % size) * 100) / size
     let whole = scaled / 100
     let frac = scaled % 100
     if frac == 0 { "${whole} ${units[u]}" }
     else if frac % 10 == 0 { "${whole}.${frac / 10} ${units[u]}" }
+    else if frac < 10 { "${whole}.0${frac} ${units[u]}" }
     else { "${whole}.${frac} ${units[u]}" }
 }
 
-pub fn human_bytes(s: str) -> u64 {
-    // "<mantissa> <unit>", mantissa with up to 3 decimals, scaled by 1000.
+pub fn human_bytes(s: str) -> Result<u64, str> {
+    // Grammar: "<mantissa>[ <unit>]" — mantissa is digits with an optional
+    // "." followed by one to three digits; unit is B, KiB, MiB, GiB or TiB
+    // (case-sensitive) and defaults to B with no space. The result is
+    // floor((whole * 1000 + frac) * unit / 1000): fractional bytes below
+    // one whole byte truncate toward zero. All arithmetic is checked.
+    if s.len() == 0 { return .Err("empty-input") }
     let sp = s.find(" ") ?? s.len()
     let num = s[0..sp]
     let unit = if sp < s.len() { s[sp + 1..s.len()] } else { "B" }
+    let us = unit_size(unit)
+    if us == 0 { return .Err("unknown-unit") }
     let dot = num.find(".") ?? num.len()
-    let whole = std.text.parse_u64(num[0..dot]) ?? 0
+    let whole_part = num[0..dot]
+    if whole_part.len() == 0 { return .Err("malformed") }
+    let whole = parse_dec(whole_part)?
     let frac: u64 = 0
     if dot < num.len() {
-        let f = num[dot + 1..num.len()].clone()
-        while f.len() < 3 { f.push("0") }
-        frac = std.text.parse_u64(f[0..3]) ?? 0
+        let f = num[dot + 1..num.len()]
+        if f.len() == 0 || f.len() > 3 { return .Err("malformed") }
+        let fv = parse_dec(f)?
+        frac = if f.len() == 1 { fv * 100 } else if f.len() == 2 { fv * 10 } else { fv }
     }
+    if whole > (std.u64.MAX - frac) / 1000 { return .Err("overflow") }
     let scaled = whole * 1000 + frac
-    (scaled * unit_size(unit)) / 1000
+    if us > 1 && scaled > std.u64.MAX / us { return .Err("overflow") }
+    .Ok((scaled * us) / 1000)
 }
 
 pub fn secs_duration(total: u64) -> str {
@@ -176,36 +257,71 @@ pub fn secs_duration(total: u64) -> str {
     out
 }
 
-pub fn duration_secs(s: str) -> u64 {
+pub fn duration_secs(s: str) -> Result<u64, str> {
+    // Grammar: one or more "<digits><unit>" parts joined by single spaces;
+    // unit is h, m or s. Parts may repeat and appear in any order; the
+    // total is checked against u64.
+    if s.len() == 0 { return .Err("empty-input") }
     let total: u64 = 0
     let parts = s.split(" ")
     let i: u64 = 0
     while i < parts.len() {
         let p = parts[i]
-        if p.len() >= 2 {
-            let v = std.text.parse_u64(p[0..p.len() - 1]) ?? 0
-            let last = p.byte(p.len() - 1)
-            if last == 104 { total = total + v * 3600 }
-            if last == 109 { total = total + v * 60 }
-            if last == 115 { total = total + v }
-        }
+        if p.len() == 0 { return .Err("malformed") }
+        let last = p.byte(p.len() - 1)
+        let mult: u64 = if last == 104 { 3600 } else if last == 109 { 60 } else if last == 115 { 1 } else { return .Err("unknown-unit") }
+        let digits = p[0..p.len() - 1]
+        if digits.len() == 0 { return .Err("malformed") }
+        let v = parse_dec(digits)?
+        if v > (std.u64.MAX - total) / mult { return .Err("overflow") }
+        total = total + v * mult
         i = i + 1
     }
-    total
+    .Ok(total)
 }
 
-pub fn tap(conv: str, payload: str) -> str {
-    if conv == "hex-encode" { hex_encode(payload) }
-    else if conv == "hex-decode" { hex_decode(payload) }
-    else if conv == "b64-encode" { b64_encode(payload) }
-    else if conv == "b64-decode" { b64_decode(payload) }
-    else if conv == "dec-to-hex" { dec_to_hex(std.text.parse_u64(payload) ?? 0) }
-    else if conv == "hex-to-dec" { "${hex_to_dec(payload)}" }
-    else if conv == "bytes-human" { bytes_human(std.text.parse_u64(payload) ?? 0) }
-    else if conv == "human-bytes" { "${human_bytes(payload)}" }
-    else if conv == "secs-duration" { secs_duration(std.text.parse_u64(payload) ?? 0) }
-    else if conv == "duration-secs" { "${duration_secs(payload)}" }
-    else { "TAP unknown conversion=${conv}" }
+pub fn tap(conv: str, payload: str) -> Result<str, str> {
+    if conv == "hex-encode" { .Ok(hex_encode(payload)) }
+    else if conv == "hex-decode" { refuse(conv, hex_decode(payload)) }
+    else if conv == "b64-encode" { .Ok(b64_encode(payload)) }
+    else if conv == "b64-decode" { refuse(conv, b64_decode(payload)) }
+    else if conv == "dec-to-hex" {
+        match parse_dec(payload) {
+            .Ok(n) => .Ok(dec_to_hex(n)),
+            .Err(r) => .Err("TAP refused ${conv}: ${r}"),
+        }
+    }
+    else if conv == "hex-to-dec" { show_num(conv, hex_to_dec(payload)) }
+    else if conv == "bytes-human" {
+        match parse_dec(payload) {
+            .Ok(n) => .Ok(bytes_human(n)),
+            .Err(r) => .Err("TAP refused ${conv}: ${r}"),
+        }
+    }
+    else if conv == "human-bytes" { show_num(conv, human_bytes(payload)) }
+    else if conv == "secs-duration" {
+        match parse_dec(payload) {
+            .Ok(n) => .Ok(secs_duration(n)),
+            .Err(r) => .Err("TAP refused ${conv}: ${r}"),
+        }
+    }
+    else if conv == "duration-secs" { show_num(conv, duration_secs(payload)) }
+    else { .Err("TAP unknown conversion=${conv}") }
+}
+
+// A converter's refusal reason becomes the protocol's typed refusal line.
+priv fn refuse(conv: str, move r: Result<str, str>) -> Result<str, str> {
+    match r {
+        .Ok(v) => .Ok(v),
+        .Err(reason) => .Err("TAP refused ${conv}: ${reason}"),
+    }
+}
+
+priv fn show_num(conv: str, move r: Result<u64, str>) -> Result<str, str> {
+    match r {
+        .Ok(v) => .Ok("${v}"),
+        .Err(reason) => .Err("TAP refused ${conv}: ${reason}"),
+    }
 }
 
 pub fn main() -> u8 fails { std.sys.IoError } {
@@ -220,18 +336,27 @@ pub fn main() -> u8 fails { std.sys.IoError } {
             2
         } else {
             let conv = head[4..head.len()].trim()
-            let out = tap(conv, body)
-            std.sys.Stdio.write_out(out)?
-            std.sys.Stdio.write_out("\n")?
-            if out.starts_with("TAP unknown") { 2 } else { 0 }
+            match tap(conv, body) {
+                .Ok(v) => {
+                    std.sys.Stdio.write_out(v)?
+                    std.sys.Stdio.write_out("\n")?
+                    0
+                },
+                .Err(line) => {
+                    std.sys.Stdio.write_out(line)?
+                    std.sys.Stdio.write_out("\n")?
+                    2
+                },
+            }
         }
     }
 }
 
 test "hex round-trips" {
     assert hex_encode("hello") == "68656c6c6f"
-    assert hex_decode("68656c6c6f") == "hello"
+    assert hex_decode("68656c6c6f").ok() == .Some("hello")
     assert hex_encode("") == ""
+    assert hex_decode("").ok() == .Some("")
 }
 
 test "base64 follows RFC 4648" {
@@ -242,26 +367,73 @@ test "base64 follows RFC 4648" {
     assert b64_encode("foob") == "Zm9vYg=="
     assert b64_encode("fooba") == "Zm9vYmE="
     assert b64_encode("foobar") == "Zm9vYmFy"
-    assert b64_decode("Zm9vYmFy") == "foobar"
-    assert b64_decode("Zg==") == "f"
+    assert b64_decode("Zm9vYmFy").ok() == .Some("foobar")
+    assert b64_decode("Zg==").ok() == .Some("f")
+    assert b64_decode("Zm9vYg").ok() == .Some("foob")
 }
 
 test "bases and sizes convert" {
     assert dec_to_hex(255) == "ff"
     assert dec_to_hex(0) == "0"
-    assert hex_to_dec("ff") == 255
-    assert hex_to_dec("0x10") == 16
+    assert hex_to_dec("ff").ok() == .Some(255)
+    assert hex_to_dec("0x10").ok() == .Some(16)
     assert bytes_human(1536) == "1.5 KiB"
     assert bytes_human(512) == "512 B"
     assert bytes_human(1048576) == "1 MiB"
-    assert human_bytes("1.5 KiB") == 1536
-    assert human_bytes("2 MiB") == 2097152
+    assert human_bytes("1.5 KiB").ok() == .Some(1536)
+    assert human_bytes("2 MiB").ok() == .Some(2097152)
 }
 
 test "durations convert both ways" {
     assert secs_duration(3661) == "1h 1m 1s"
     assert secs_duration(0) == "0s"
     assert secs_duration(120) == "2m"
-    assert duration_secs("1h 1m 1s") == 3661
-    assert duration_secs("2m") == 120
+    assert duration_secs("1h 1m 1s").ok() == .Some(3661)
+    assert duration_secs("2m").ok() == .Some(120)
+}
+
+test "malformed numbers refuse, never zero" {
+    assert parse_dec("0").ok() == .Some(0)
+    assert parse_dec("not-a-number").err() == .Some("invalid-digit")
+    assert parse_dec("12x").err() == .Some("invalid-digit")
+    assert parse_dec("-1").err() == .Some("invalid-digit")
+    assert parse_dec("").err() == .Some("empty-input")
+    assert parse_dec("18446744073709551615").ok() == .Some(18446744073709551615)
+    assert parse_dec("18446744073709551616").err() == .Some("overflow")
+    assert tap("dec-to-hex", "0").ok() == .Some("0")
+    assert tap("dec-to-hex", "not-a-number").err() == .Some("TAP refused dec-to-hex: invalid-digit")
+}
+
+test "hex and base64 refuse malformed input" {
+    assert hex_to_dec("zz").err() == .Some("invalid-digit")
+    assert hex_to_dec("0X10").err() == .Some("invalid-digit")
+    assert hex_to_dec("0x").err() == .Some("empty-input")
+    assert hex_to_dec("fffffffffffffffff").err() == .Some("overflow")
+    assert hex_decode("abc").err() == .Some("odd-length")
+    assert hex_decode("0g").err() == .Some("invalid-digit")
+    assert hex_decode("ff").err() == .Some("invalid-utf8")
+    assert b64_decode("Zm9v!mFy").err() == .Some("invalid-character")
+    assert b64_decode("Zg=").err() == .Some("bad-padding")
+    assert b64_decode("Z===").err() == .Some("bad-padding")
+    assert b64_decode("Zm=v").err() == .Some("bad-padding")
+    assert b64_decode("Z").err() == .Some("bad-padding")
+    assert b64_decode("/w==").err() == .Some("invalid-utf8")
+}
+
+test "sizes and durations refuse malformed input" {
+    assert bytes_human(1075) == "1.04 KiB"
+    assert bytes_human(18446744073709551615) == "16777215.99 TiB"
+    assert human_bytes("1.05 KiB").ok() == .Some(1075)
+    assert human_bytes("5 XB").err() == .Some("unknown-unit")
+    assert human_bytes("1.5 Kib").err() == .Some("unknown-unit")
+    assert human_bytes("1.2345 KiB").err() == .Some("malformed")
+    assert human_bytes(".5 KiB").err() == .Some("malformed")
+    assert human_bytes("18446744073709551615 TiB").err() == .Some("overflow")
+    assert duration_secs("").err() == .Some("empty-input")
+    assert duration_secs("1x").err() == .Some("unknown-unit")
+    assert duration_secs("1h30m").err() == .Some("invalid-digit")
+    assert duration_secs("1h  2m").err() == .Some("malformed")
+    assert duration_secs("5124095576030431h").ok() == .Some(18446744073709551600)
+    assert duration_secs("5124095576030432h").err() == .Some("overflow")
+    assert tap("nonsense", "x").err() == .Some("TAP unknown conversion=nonsense")
 }

@@ -17,7 +17,7 @@ Conversion: wake a spent resource and convert it into a universal one. A Stdio-o
 | `secs-duration` | `3661` -> `1h 1m 1s` |
 | `duration-secs` | `1h 1m 1s` -> `3661` |
 
-Unknown conversions are refused by name, exit 2.
+Unknown conversions are refused by name, exit 2. A payload a conversion's grammar refuses returns `TAP refused <conversion>: <reason>`, exit 2 — never a substituted zero or an empty success.
 
 ## Receipts (2026-12-25)
 

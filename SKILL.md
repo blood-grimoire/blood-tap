@@ -13,7 +13,7 @@ The first line is `tap <conversion>` — the `tap ` prefix is required. The rest
 
 ## Output
 
-The one converted value, exit 0. An unknown conversion prints `TAP unknown conversion=<name>` and exits 2; a malformed request prints `TAP bad request` and exits 2.
+The one converted value, exit 0. A payload the conversion's grammar refuses prints `TAP refused <conversion>: <reason>` and exits 2 — a refusal is a distinct result, never a zero or an empty value; genuine zero prints as `0` with exit 0. An unknown conversion prints `TAP unknown conversion=<name>` and exits 2; a malformed request prints `TAP bad request` and exits 2.
 
 ## Rules for the caller
 

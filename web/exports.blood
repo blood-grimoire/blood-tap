@@ -41,6 +41,12 @@ priv fn run_all(raw: str) -> str {
         "TAP bad request\n"
     } else {
         let conv = head[4..head.len()].trim()
-        "${blood_tap.tap(conv, body)}\n"
+        // The same envelope the CLI prints: the converted value on success,
+        // the typed refusal line on refusal. This surface has no exit code;
+        // the refusal line itself is the refusal signal, identical text.
+        match blood_tap.tap(conv, body) {
+            .Ok(v) => "${v}\n",
+            .Err(line) => "${line}\n",
+        }
     }
 }
